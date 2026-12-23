@@ -1,0 +1,6 @@
+local_data/projects/
+local_data/mappings/
+local_data/audit/
+*.mapping.json
+__pycache__/
+*.pyc

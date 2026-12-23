@@ -1,0 +1,50 @@
+# Software Version V200R022C00SPC500
+#
+sysname BJ-Core-SW01
+#
+<BJ-Core-SW01> display current-configuration
+[BJ-Core-SW01]
+#
+super password level 3 cipher %^%#FakeSuperCipher9999%^%#
+#
+aaa
+ local-user netops password irreversible-cipher $1c$FakeIrreversibleHash12345$
+ local-user admin password cipher FakeAdminCipher888
+#
+snmp-agent community read cipher FakeReadComm123
+snmp-agent community write simple FakeWriteComm456
+snmp-agent usm-user v3 opsuser authentication-mode sha2-256 cipher FakeAuthKey777 privacy-mode aes128 cipher FakePrivKey888
+#
+radius-server shared-key cipher FakeRadiusSecret01
+hwtacacs-server shared-key simple FakeTacacsSecret02
+pre-shared-key cipher FakeIpsecPsk2026
+#
+interface GigabitEthernet0/0/1
+ description To-XX银行-BJ-Core-SW01-Uplink
+ ip address 10.88.12.1 255.255.255.0
+ mac-address 5489-98ab-12cd
+#
+interface GigabitEthernet0/0/2
+ description Interconnect-P2P
+ ip address 10.99.1.1 255.255.255.252
+#
+interface Dialer1
+ ppp pap local-user ppp_user01 password cipher FakePapSecret01
+ ppp chap user chap_user01
+ ppp chap password cipher FakeChapSecret02
+#
+ip route-static 10.88.12.0 255.255.255.0 10.99.1.2
+ip route-static 0.0.0.0 0.0.0.0 202.96.128.1
+#
+ospf 1 router-id 10.88.12.1
+ area 0.0.0.0
+  network 10.88.12.0 0.0.0.255
+  network 10.99.1.0 0.0.0.3
+  authentication-mode md5 1 cipher FakeOspfKey99
+#
+dns server 114.114.114.114
+dns server 223.5.5.5
+# VRRP multicast 224.0.0.18 and OSPF multicast 224.0.0.5
+# SN: 210235ABCD1234567890
+# 专线号: BJ-DX-2026001
+# 联系人: 张三 13800138000 ops@demo-corp.local

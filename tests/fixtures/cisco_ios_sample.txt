@@ -1,0 +1,24 @@
+!
+version 15.7
+hostname GZ-Edge-R01
+!
+enable secret 5 $1$FakeEnable$SecretHashValue123
+username netadmin privilege 15 secret 9 $9$FakeUserSecretHash456
+!
+snmp-server community FakeCiscoReadComm RO
+snmp-server community FakeCiscoWriteComm RW
+!
+crypto isakmp key FakeIsakmpKey99 address 198.51.100.1
+tacacs-server key 7 0822455D0A16
+radius-server key FakeCiscoRadKey
+!
+interface GigabitEthernet0/0
+ description WAN-Uplink-GZ-Edge-R01
+ ip address 192.168.10.1 255.255.255.0
+ mac-address aabb.ccdd.eeff
+!
+router bgp 64512
+ neighbor 192.168.10.2 remote-as 64513
+ neighbor 192.168.10.2 password 7 094F471A1A0A
+!
+end

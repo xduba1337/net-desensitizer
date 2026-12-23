@@ -1,0 +1,73 @@
+{
+  "version": "1.0",
+  "categories": {
+    "ORG": {"label": "组织/机构", "format": "[ORG_01]"},
+    "PERSON": {"label": "人员姓名", "format": "[PERSON_01]"},
+    "HOST_PREFIX": {"label": "主机名前缀", "format": "[HOST_PREFIX_01]"},
+    "DEV": {"label": "设备主机名", "format": "DEV_01"},
+    "USER": {"label": "账号", "format": "[USER_01]"},
+    "SECRET": {"label": "密码/密钥", "format": "[SECRET_01]"},
+    "PEM_BLOCK": {"label": "证书/私钥块", "format": "[PEM_BLOCK_01]"},
+    "DESC": {"label": "接口描述", "format": "[DESC_01]"},
+    "IPV4": {"label": "IPv4地址", "format": "subnet_preserve / [IP_PRIV_001]"},
+    "IPV6": {"label": "IPv6地址", "format": "2001:db8:x::y / [IPV6_001]"},
+    "MAC": {"label": "MAC地址", "format": "0000-5e00-0001"},
+    "ASN": {"label": "BGP AS号", "format": "65001"},
+    "SN": {"label": "硬件序列号", "format": "[SN_01]"},
+    "CIRCUIT": {"label": "宽带/专线号", "format": "[CIRCUIT_01]"},
+    "PHONE": {"label": "手机号", "format": "[PHONE_01]"},
+    "EMAIL": {"label": "邮箱", "format": "[EMAIL_01]"},
+    "IDCARD": {"label": "身份证号", "format": "[IDCARD_01]"},
+    "DOMAIN": {"label": "内网域名", "format": "host-01.example.internal"}
+  },
+  "vendors": {
+    "huawei": {
+      "label": "华为 VRP",
+      "default_enabled": true,
+      "rules": [
+        "sysname",
+        "local-user-password",
+        "set-authentication-password",
+        "super-password",
+        "snmp-agent-community",
+        "snmp-agent-usm-user",
+        "pre-shared-key",
+        "aaa-shared-key",
+        "authentication-mode",
+        "ppp-pap-chap",
+        "generic-password"
+      ]
+    },
+    "h3c": {
+      "label": "华三 Comware",
+      "default_enabled": true,
+      "rules": [
+        "sysname",
+        "local-user",
+        "password-hash-cipher-simple",
+        "super-password",
+        "snmp-agent-community",
+        "aaa-key",
+        "pre-shared-key",
+        "ppp-pap-chap",
+        "routing-authentication-mode"
+      ]
+    },
+    "cisco": {
+      "label": "思科 IOS / NX-OS",
+      "default_enabled": false,
+      "rules": [
+        "hostname",
+        "enable-secret-password",
+        "username-secret-password",
+        "snmp-server-community",
+        "crypto-isakmp-key",
+        "pre-shared-key",
+        "tacacs-radius-key",
+        "key-string",
+        "ospf-auth-key",
+        "bgp-neighbor-password"
+      ]
+    }
+  }
+}

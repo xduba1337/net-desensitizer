@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Net-Desensitizer · 本地网络配置脱敏工具</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">ND</span>
+      <div class="brand-text">
+        <h1>Net-Desensitizer</h1>
+        <span class="brand-sub">离线本地 · 保拓扑可逆脱敏</span>
+      </div>
+    </div>
+
+    <div class="controls-row">
+      <div class="control-group">
+        <label for="projectSelect">项目</label>
+        <select id="projectSelect"></select>
+        <button id="newProjectBtn" class="btn btn-sm" type="button">新建项目</button>
+      </div>
+
+      <div class="control-group segmented" role="tablist" aria-label="工作模式">
+        <button id="modeMaskBtn" class="seg-btn active" type="button" data-mode="mask">脱敏 (Mask)</button>
+        <button id="modeRestoreBtn" class="seg-btn" type="button" data-mode="restore">还原 (Restore)</button>
+      </div>
+
+      <div class="control-group" id="vendorGroup">
+        <label class="chip-check"><input type="checkbox" value="huawei" checked />华为 VRP</label>
+        <label class="chip-check"><input type="checkbox" value="h3c" checked />华三 Comware</label>
+        <label class="chip-check"><input type="checkbox" value="cisco" />思科 IOS</label>
+      </div>
+
+      <div class="control-group" id="maskOptionsGroup">
+        <select id="ipModeSelect" title="IPv4/IPv6 脱敏模式">
+          <option value="subnet_preserve">保网段伪造</option>
+          <option value="placeholder">占位符</option>
+        </select>
+        <label class="chip-check" title="整段替换 description 文本">
+          <input type="checkbox" id="maskDescCheck" />整段脱敏 desc
+        </label>
+        <label class="chip-check" title="密文单向替换为 [SECRET_REDACTED]，不写入映射表">
+          <input type="checkbox" id="oneWaySecretsCheck" />单向密文
+        </label>
+      </div>
+
+      <button id="runActionBtn" class="btn btn-primary" type="button" title="快捷键 Ctrl+Enter">
+        执行脱敏
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="pane">
+      <div class="pane-header">
+        <div class="pane-title">输入文本</div>
+        <div class="pane-actions">
+          <button id="pasteAndRunBtn" class="btn btn-sm" type="button">从剪贴板粘贴并处理</button>
+          <button id="sampleHuaweiBtn" class="btn btn-sm" type="button">华为示例</button>
+          <button id="sampleH3cBtn" class="btn btn-sm" type="button">华三示例</button>
+          <button id="sampleCiscoBtn" class="btn btn-sm" type="button">思科示例</button>
+          <button id="clearInputBtn" class="btn btn-sm" type="button">清空</button>
+        </div>
+      </div>
+      <textarea
+        id="inputText"
+        class="code-area"
+        spellcheck="false"
+        placeholder="粘贴网络设备配置、排查日志、方案片段或纪要文本... (Ctrl+Enter 执行)"
+      ></textarea>
+    </section>
+
+    <section class="pane">
+      <div class="pane-header">
+        <div class="pane-title">
+          输出结果
+          <span id="summaryStats" class="stats-inline"></span>
+        </div>
+        <div class="pane-actions">
+          <button id="toggleHighlightBtn" class="btn btn-sm" type="button">高亮: 开</button>
+          <button id="copyOutputBtn" class="btn btn-sm btn-accent" type="button" title="快捷键 Ctrl+Shift+C">
+            一键复制结果
+          </button>
+        </div>
+      </div>
+      <div id="outputHighlight" class="code-area highlight-view" aria-live="polite"></div>
+      <textarea
+        id="outputPlain"
+        class="code-area hidden"
+        readonly
+        spellcheck="false"
+        placeholder="处理结果将显示在这里..."
+      ></textarea>
+    </section>
+  </main>
+
+  <section class="bottom-panel">
+    <div class="tabs-bar">
+      <button class="tab-btn active" type="button" data-tab="audit">
+        审计与风险提醒 <span id="auditBadge" class="badge hidden">0</span>
+      </button>
+      <button class="tab-btn" type="button" data-tab="mapping">
+        替换对照表 <span id="mappingBadge" class="badge badge-muted">0</span>
+      </button>
+      <button class="tab-btn" type="button" data-tab="dictionary">
+        项目词典 &amp; 白名单
+      </button>
+      <div id="toastArea" class="toast-inline"></div>
+    </div>
+
+    <div id="tabAudit" class="tab-content active">
+      <div id="auditList" class="audit-list">
+        <div class="empty-hint">执行脱敏后，此处会列出疑似漏脱的组织词、残余凭证关键字、高熵长串及 description 提醒。</div>
+      </div>
+    </div>
+
+    <div id="tabMapping" class="tab-content">
+      <div class="toolbar-inline">
+        <input id="mappingSearch" type="text" class="input-sm" placeholder="搜索原值 / 脱敏值 / 类别..." />
+        <button id="refreshMappingBtn" class="btn btn-sm" type="button">刷新</button>
+        <button id="clearMappingBtn" class="btn btn-sm btn-danger" type="button">清空映射表</button>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>类别</th>
+              <th>原值</th>
+              <th>脱敏值</th>
+              <th>命中次数</th>
+            </tr>
+          </thead>
+          <tbody id="mappingBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="tabDictionary" class="tab-content">
+      <div class="dict-grid">
+        <div class="dict-card">
+          <h3>项目自定义词典（Pass 1 最长匹配优先）</h3>
+          <form id="addDictForm" class="inline-form">
+            <input id="dictValueInput" type="text" class="input-sm" placeholder="输入敏感词，如 XX银行" required />
+            <select id="dictCategorySelect" class="input-sm">
+              <option value="ORG">ORG (组织/机构)</option>
+              <option value="PERSON">PERSON (人员)</option>
+              <option value="HOST_PREFIX">HOST_PREFIX (主机前缀)</option>
+              <option value="CIRCUIT">CIRCUIT (专线/电路)</option>
+              <option value="SN">SN (序列号)</option>
+              <option value="DEV">DEV (设备名)</option>
+            </select>
+            <button class="btn btn-sm btn-primary" type="submit">添加</button>
+          </form>
+          <ul id="dictList" class="item-list"></ul>
+        </div>
+
+        <div class="dict-card">
+          <h3>项目额外白名单（Pass 0 保护不脱敏）</h3>
+          <form id="addWhitelistForm" class="inline-form">
+            <input id="whitelistValueInput" type="text" class="input-sm" placeholder="输入保护词或 IP，如 10.0.0.254" required />
+            <button class="btn btn-sm btn-primary" type="submit">添加</button>
+          </form>
+          <ul id="whitelistList" class="item-list"></ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div id="newProjectModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-card">
+      <h2 id="modalTitle">新建项目</h2>
+      <form id="newProjectForm">
+        <label class="form-field">
+          <span>项目名称</span>
+          <input id="newProjectName" type="text" required placeholder="例如：XX医院核心改造" />
+        </label>
+        <label class="form-field">
+          <span>项目 ID（可选，仅英文/数字/下划线/短横）</span>
+          <input id="newProjectId" type="text" placeholder="留空自动生成" />
+        </label>
+        <label class="form-field">
+          <span>默认 IP 模式</span>
+          <select id="newProjectIpMode">
+            <option value="subnet_preserve">保网段伪造</option>
+            <option value="placeholder">占位符</option>
+          </select>
+        </label>
+        <div class="modal-actions">
+          <button id="cancelNewProjectBtn" class="btn btn-sm" type="button">取消</button>
+          <button class="btn btn-sm btn-primary" type="submit">创建</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,41 @@
+# version 7.1.070, Release R2612P01
+#
+sysname SH-Agg-S6800
+#
+[SH-Agg-S6800] display current-configuration
+#
+super password level 3 hash $h$FakeH3cSuperHash123
+#
+local-user ops_zhang class manage
+ password hash $h$FakeH3cUserHash456
+#
+local-user admin class manage
+ password cipher FakeH3cAdminCipher789
+#
+snmp-agent community read cipher FakeH3cReadComm
+snmp-agent community write simple FakeH3cWriteComm
+#
+radius scheme corp_rad
+ key authentication cipher FakeH3cRadAuthKey
+ key accounting cipher FakeH3cRadAcctKey
+#
+ike keychain demo_kc
+ pre-shared-key address 192.168.50.10 key cipher FakeH3cIkePsk
+#
+interface Ten-GigabitEthernet1/0/1
+ description Core-Link-SH-Agg-S6800
+ ip address 172.16.20.1 255.255.255.0
+#
+interface Dialer0
+ ppp pap local-user h3c_pap_u password cipher FakeH3cPapPwd
+ ppp chap user h3c_chap_u
+ ppp chap password simple FakeH3cChapPwd
+#
+# Static ARP MAC 00e0-fc12-3456
+arp static 172.16.20.254 00e0-fc12-3456
+#
+ospf 1 authentication-mode md5 cipher FakeH3cOspfKey
+#
+ip route-static 192.168.50.0 255.255.255.0 172.16.20.254
+#
+domain-name internal.demo.corp

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Pre-commit hook to prevent accidentally committing local sensitive data.
+
+BLOCKED=$(git diff --cached --name-only | grep -E '^(local_data/(projects|mappings|audit)/)|\.mapping\.json$')
+if [ -n "$BLOCKED" ]; then
+  echo "[ERROR] Refusing to commit sensitive local data files:"
+  echo "$BLOCKED"
+  echo "Remove them from staging with: git reset HEAD <file>"
+  exit 1
+fi
+exit 0

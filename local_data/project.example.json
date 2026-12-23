@@ -1,0 +1,16 @@
+{
+  "id": "demo_bank",
+  "name": "示例项目",
+  "vendors": ["huawei", "h3c"],
+  "ip_mode": "subnet_preserve",
+  "mask_description": false,
+  "one_way_secrets": false,
+  "dictionary": [
+    {"value": "XX银行北京数据中心", "category": "ORG"},
+    {"value": "XX银行", "category": "ORG"},
+    {"value": "BJ-CORE", "category": "HOST_PREFIX"},
+    {"value": "张三", "category": "PERSON"},
+    {"value": "BJ-DX-2026001", "category": "CIRCUIT"}
+  ],
+  "extra_whitelist": []
+}
