@@ -293,6 +293,8 @@ def apply_entity_rules(
 ) -> None:
     """Apply Pass 3 rules with collision pre-registration."""
     mapper.register_occupied_ipv4_prefixes(text, tracker)
+    if ip_mode == "subnet_preserve":
+        mapper.register_supernets(text, tracker)
     mapper.register_occupied_asns(text)
 
     _apply_mac_rules(text, tracker, mapper)

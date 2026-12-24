@@ -6,11 +6,36 @@ import ipaddress
 import re
 from typing import Any
 
-from core.models import RestoreResult, SpanTracker
-from core.whitelist import IPV4_CANDIDATE_RE, parse_ipv4_octets
+from core.models import RestoreResult, RestoreWarning, SpanTracker
+from core.whitelist import (
+    IPV4_CANDIDATE_RE,
+    is_subnet_mask,
+    is_wildcard_mask,
+    parse_ipv4_octets,
+)
 
 _BGP_ASN_SCAN_RE = re.compile(
     r"(?i)\b(?:router\s+bgp|bgp|as-number|remote-as|local-as)\s+(\d{1,10})\b"
+)
+_SHORT_IP_TAIL_RE = re.compile(
+    r"(?<![0-9.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\s*/\s*(\d{1,3})\.(\d{1,3})(?!\.\d)(?![0-9])"
+)
+_SHORT_MAC_RANGE_RE = re.compile(
+    r"(?:[0-9a-fA-F]{4}[.-][0-9a-fA-F]{4}[.-][0-9a-fA-F]{4}|(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2})\s*([~～-]\s*[0-9a-fA-F]{4})(?![0-9a-fA-F])"
+)
+_UNRESTORED_PLACEHOLDER_RE = re.compile(
+    r"(?:\[(?:DESC|ORG|PERSON|USER|SECRET|PEM_BLOCK|HOST_PREFIX|SN|CIRCUIT|PHONE|EMAIL|IDCARD|IP_PRIV|IP_PUB|IPV6)_\d+\]|\bDEV_\d{2,}\b)"
+)
+_IPV4_RAW = r"(?<![0-9.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?!\.\d)(?![0-9])"
+_SUPERNET_MASK_RE = re.compile(
+    rf"{_IPV4_RAW}\s+(255\.(?:255|254|252|248|240|224|192|128|0)\.(?:255|254|252|248|240|224|192|128|0)\.0)(?!\.\d)(?![0-9])"
+)
+_SUPERNET_CIDR_RE = re.compile(rf"{_IPV4_RAW}/(\d{{1,2}})(?![0-9])")
+_SUPERNET_PREFIX_CMD_RE = re.compile(
+    rf"(?i)\b(?:ip\s+address|ip\s+route-static)\s+{_IPV4_RAW}\s+(\d{{1,2}})\b"
+)
+_SUPERNET_WILDCARD_RE = re.compile(
+    rf"{_IPV4_RAW}\s+(0\.0\.(?:1|3|7|15)\.255)(?!\.\d)(?![0-9])"
 )
 
 
@@ -126,6 +151,117 @@ class ProjectMapper:
         for m in _BGP_ASN_SCAN_RE.finditer(text):
             val = int(m.group(1))
             self.occupied_asns.add(val)
+
+    def _ordered_pool_ab(self, a: int, b: int) -> list[tuple[int, int]]:
+        if a == 10:
+            candidate_bs = [200, 240, 250, 251, 252, 253, 254]
+            candidate_bs.extend(x for x in range(201, 255) if x not in candidate_bs)
+            candidate_bs.extend(range(1, 200))
+            used_orig_b = {p[1] for p in self.original_prefixes if p[0] == 10}
+            ordered = [x for x in candidate_bs if x not in used_orig_b] + [
+                x for x in candidate_bs if x in used_orig_b
+            ]
+            return [(10, pb) for pb in ordered]
+        if a == 172 and 16 <= b <= 31:
+            candidate_bs = list(range(31, 15, -1))
+            used_orig_b = {p[1] for p in self.original_prefixes if p[0] == 172}
+            ordered = [x for x in candidate_bs if x not in used_orig_b] + [
+                x for x in candidate_bs if x in used_orig_b
+            ]
+            return [(172, pb) for pb in ordered]
+        if a == 192 and b == 168:
+            return [(192, 168)]
+        if a == 100 and 64 <= b <= 127:
+            candidate_bs = list(range(127, 63, -1))
+            used_orig_b = {p[1] for p in self.original_prefixes if p[0] == 100}
+            ordered = [x for x in candidate_bs if x not in used_orig_b] + [
+                x for x in candidate_bs if x in used_orig_b
+            ]
+            return [(100, pb) for pb in ordered]
+        return [(198, 18), (198, 19)]
+
+    def register_supernets(self, text: str, tracker: SpanTracker) -> None:
+        """Pre-scan /20../23 supernets and allocate natural-boundary contiguous /24 blocks."""
+        found: dict[tuple[int, int, int], int] = {}
+
+        def _record_supernet(ip_match: re.Match[str], prefix_len: int) -> None:
+            if not (20 <= prefix_len <= 23):
+                return
+            ip_start, ip_end = ip_match.span(1)
+            if tracker.is_protected(ip_start, ip_end):
+                return
+            octets = parse_ipv4_octets(ip_match.group(1))
+            if octets is None:
+                return
+            a, b, c, _ = octets
+            block_size = 1 << (24 - prefix_len)
+            orig_base_c = c & ~(block_size - 1)
+            for i in range(block_size):
+                self.original_prefixes.add((a, b, orig_base_c + i))
+            key = (a, b, orig_base_c)
+            prev = found.get(key)
+            if prev is None or prefix_len < prev:
+                found[key] = prefix_len
+
+        for m in _SUPERNET_MASK_RE.finditer(text):
+            mo = parse_ipv4_octets(m.group(2))
+            if mo is not None and is_subnet_mask(mo):
+                plen = bin((mo[0] << 24) | (mo[1] << 16) | (mo[2] << 8) | mo[3]).count("1")
+                _record_supernet(m, plen)
+
+        for m in _SUPERNET_CIDR_RE.finditer(text):
+            _record_supernet(m, int(m.group(2)))
+
+        for m in _SUPERNET_PREFIX_CMD_RE.finditer(text):
+            _record_supernet(m, int(m.group(2)))
+
+        for m in _SUPERNET_WILDCARD_RE.finditer(text):
+            wo = parse_ipv4_octets(m.group(2))
+            if wo is not None and is_wildcard_mask(wo):
+                plen = 32 - bin((wo[0] << 24) | (wo[1] << 16) | (wo[2] << 8) | wo[3]).count("1")
+                _record_supernet(m, plen)
+
+        if not found:
+            return
+
+        # Widest supernets first (/20 -> /21 -> /22 -> /23)
+        ordered_blocks = sorted(found.items(), key=lambda kv: (kv[1], kv[0]))
+        for (a, b, orig_base_c), prefix_len in ordered_blocks:
+            block_size = 1 << (24 - prefix_len)
+            orig_keys = [f"{a}.{b}.{orig_base_c + i}" for i in range(block_size)]
+            if any(k in self.subnet_buckets for k in orig_keys):
+                continue
+
+            pool_abs = self._ordered_pool_ab(a, b)
+            if a == 192 and b == 168:
+                c_starts = (
+                    [x for x in range(200, 255 - block_size + 1) if x % block_size == 0]
+                    + [x for x in range(100, 200) if x % block_size == 0 and x + block_size <= 255]
+                    + [x for x in range(block_size, 100, block_size)]
+                )
+            else:
+                c_starts = list(range(block_size, 255 - block_size + 1, block_size))
+
+            chosen: tuple[int, int, int] | None = None
+            for ma, mb in pool_abs:
+                for m_base_c in c_starts:
+                    if all(
+                        not self._is_prefix_occupied((ma, mb, m_base_c + i))
+                        for i in range(block_size)
+                    ):
+                        chosen = (ma, mb, m_base_c)
+                        break
+                if chosen is not None:
+                    break
+
+            if chosen is None:
+                continue
+
+            ma, mb, m_base_c = chosen
+            for i, key in enumerate(orig_keys):
+                cand = (ma, mb, m_base_c + i)
+                self.subnet_buckets[key] = [cand[0], cand[1], cand[2]]
+                self.allocated_prefixes.add(cand)
 
     def _is_prefix_occupied(self, prefix: tuple[int, int, int]) -> bool:
         return prefix in self.original_prefixes or prefix in self.allocated_prefixes
@@ -356,13 +492,118 @@ class ProjectMapper:
         masked = f"[{cat}_{seq:02d}]"
         return self._record(original, masked, cat)
 
-    def restore_text(self, text: str) -> RestoreResult:
-        if not self.entries_by_masked:
+    def _build_inverse_buckets(
+        self,
+    ) -> tuple[dict[tuple[int, int, int], tuple[int, int, int]], set[tuple[int, int, int]]]:
+        masked_prefix_to_orig: dict[tuple[int, int, int], tuple[int, int, int]] = {}
+        ambiguous: set[tuple[int, int, int]] = set()
+        for orig_str, m_vals in self.subnet_buckets.items():
+            parts = orig_str.split(".")
+            if len(parts) != 3 or not all(p.isdigit() for p in parts):
+                continue
+            orig_prefix = (int(parts[0]), int(parts[1]), int(parts[2]))
+            masked_prefix = (int(m_vals[0]), int(m_vals[1]), int(m_vals[2]))
+            if masked_prefix in ambiguous:
+                continue
+            existing = masked_prefix_to_orig.get(masked_prefix)
+            if existing is not None and existing != orig_prefix:
+                ambiguous.add(masked_prefix)
+                masked_prefix_to_orig.pop(masked_prefix, None)
+            else:
+                masked_prefix_to_orig[masked_prefix] = orig_prefix
+        return masked_prefix_to_orig, ambiguous
+
+    def scan_restore_residuals(
+        self, restored_text: str, location_prefix: str | None = None
+    ) -> list[RestoreWarning]:
+        """Read-only scan for abbreviated or unrestored residuals after restore."""
+        warnings: list[RestoreWarning] = []
+        seen: set[tuple[str, str, str]] = set()
+
+        def _add(loc: str, val: str, reason: str, preview: str) -> None:
+            key = (loc, val, reason)
+            if key in seen:
+                return
+            seen.add(key)
+            warnings.append(
+                RestoreWarning(
+                    location=loc,
+                    value=val,
+                    reason=reason,
+                    preview=preview.strip()[:160],
+                )
+            )
+
+        allocated_cs = {p[2] for p in self.allocated_prefixes}
+        residual_fake_prefixes = sorted(self.allocated_prefixes - self.original_prefixes)
+        fake_prefix_re: re.Pattern[str] | None = None
+        if residual_fake_prefixes:
+            prefix_branches = [
+                rf"{ma}\.{mb}\.{mc}\.(?:\d{{1,3}}|[xX*])"
+                for ma, mb, mc in residual_fake_prefixes
+            ]
+            fake_prefix_re = re.compile(
+                rf"(?<![0-9.])(?:{'|'.join(prefix_branches)})(?![A-Za-z0-9.])"
+            )
+
+        lines = restored_text.splitlines() if restored_text else []
+        for idx, line in enumerate(lines, start=1):
+            if not line.strip():
+                continue
+            loc = location_prefix if location_prefix is not None else f"L{idx}"
+
+            for m in _SHORT_IP_TAIL_RE.finditer(line):
+                if parse_ipv4_octets(m.group(1)) is None:
+                    continue
+                p1, p2 = int(m.group(2)), int(m.group(3))
+                if p1 in allocated_cs and 0 <= p2 <= 255:
+                    _add(
+                        loc,
+                        f"{m.group(2)}.{m.group(3)}",
+                        "疑似省略前段的伪造 IP 简写，请人工核查",
+                        line,
+                    )
+
+            for m in _SHORT_MAC_RANGE_RE.finditer(line):
+                _add(
+                    loc,
+                    m.group(1).strip(),
+                    "疑似省略前段的 MAC 范围简写，请人工核查",
+                    line,
+                )
+
+            for m in _UNRESTORED_PLACEHOLDER_RE.finditer(line):
+                _add(
+                    loc,
+                    m.group(0),
+                    "疑似未在当前项目映射表中找到对应项的占位符残留",
+                    line,
+                )
+
+            if fake_prefix_re is not None:
+                for m in fake_prefix_re.finditer(line):
+                    _add(
+                        loc,
+                        m.group(0),
+                        "疑似未还原的伪造网段前缀残留，请人工核查",
+                        line,
+                    )
+
+        return warnings
+
+    def restore_text(
+        self, text: str, location_prefix: str | None = None
+    ) -> RestoreResult:
+        masked_prefix_to_orig, _ = self._build_inverse_buckets()
+        if not self.entries_by_masked and not masked_prefix_to_orig:
+            warnings = self.scan_restore_residuals(text, location_prefix=location_prefix)
             return RestoreResult(
                 restored_text=text,
                 restored_count=0,
                 details=[],
                 unmatched_in_input=[],
+                bucket_restored_count=0,
+                residual_warnings=warnings,
             )
 
         sorted_keys = sorted(self.entries_by_masked.keys(), key=len, reverse=True)
@@ -378,17 +619,40 @@ class ProjectMapper:
             else:
                 branches.append(rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])")
 
+        for ma, mb, mc in sorted(masked_prefix_to_orig.keys()):
+            branches.append(
+                rf"(?<![0-9.]){ma}\.{mb}\.{mc}\.(?:\d{{1,3}}|[xX*])(?![A-Za-z0-9.])"
+            )
+
         combined_re = re.compile("|".join(branches))
-        counts: dict[str, int] = {}
+        exact_counts: dict[str, int] = {}
+        bucket_counts: dict[tuple[str, str], int] = {}
 
         def _replace(match: re.Match[str]) -> str:
             token = match.group(0)
-            entry = self.entries_by_masked[token]
-            counts[token] = counts.get(token, 0) + 1
-            return entry["original"]
+            entry = self.entries_by_masked.get(token)
+            if entry is not None:
+                exact_counts[token] = exact_counts.get(token, 0) + 1
+                return entry["original"]
+
+            prefix_str, tail = token.rsplit(".", 1)
+            p_parts = prefix_str.split(".")
+            m_prefix = (int(p_parts[0]), int(p_parts[1]), int(p_parts[2]))
+            orig_prefix = masked_prefix_to_orig.get(m_prefix)
+            if orig_prefix is None:
+                return token
+            if tail.isdigit():
+                if (len(tail) > 1 and tail.startswith("0")) or int(tail) > 255:
+                    return token
+            restored_val = f"{orig_prefix[0]}.{orig_prefix[1]}.{orig_prefix[2]}.{tail}"
+            pair = (token, restored_val)
+            bucket_counts[pair] = bucket_counts.get(pair, 0) + 1
+            return restored_val
 
         restored = combined_re.sub(_replace, text)
-        total = sum(counts.values())
+        exact_total = sum(exact_counts.values())
+        bucket_total = sum(bucket_counts.values())
+        total = exact_total + bucket_total
         details = [
             {
                 "masked": key,
@@ -396,12 +660,25 @@ class ProjectMapper:
                 "category": self.entries_by_masked[key]["category"],
                 "count": cnt,
             }
-            for key, cnt in sorted(counts.items(), key=lambda kv: kv[0])
+            for key, cnt in sorted(exact_counts.items(), key=lambda kv: kv[0])
         ]
-        unmatched = [key for key in sorted_keys if key not in counts]
+        details.extend(
+            {
+                "masked": masked_tok,
+                "original": orig_tok,
+                "category": "IPV4_BUCKET",
+                "source": "subnet_bucket",
+                "count": cnt,
+            }
+            for (masked_tok, orig_tok), cnt in sorted(bucket_counts.items(), key=lambda kv: kv[0][0])
+        )
+        unmatched = [key for key in sorted_keys if key not in exact_counts]
+        warnings = self.scan_restore_residuals(restored, location_prefix=location_prefix)
         return RestoreResult(
             restored_text=restored,
             restored_count=total,
             details=details,
             unmatched_in_input=unmatched,
+            bucket_restored_count=bucket_total,
+            residual_warnings=warnings,
         )

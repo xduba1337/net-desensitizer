@@ -89,11 +89,29 @@ class MaskResult:
 
 
 @dataclass
+class RestoreWarning:
+    location: str
+    value: str
+    reason: str
+    preview: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "location": self.location,
+            "value": self.value,
+            "reason": self.reason,
+            "preview": self.preview,
+        }
+
+
+@dataclass
 class RestoreResult:
     restored_text: str
     restored_count: int
     details: list[dict[str, Any]] = field(default_factory=list)
     unmatched_in_input: list[str] = field(default_factory=list)
+    bucket_restored_count: int = 0
+    residual_warnings: list[RestoreWarning] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -101,6 +119,8 @@ class RestoreResult:
             "restored_count": self.restored_count,
             "details": self.details,
             "unmatched_in_input": self.unmatched_in_input,
+            "bucket_restored_count": self.bucket_restored_count,
+            "residual_warnings": [w.to_dict() for w in self.residual_warnings],
         }
 
 

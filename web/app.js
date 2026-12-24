@@ -11,6 +11,7 @@
     lastOutputText: "",
     lastSpans: [],
     lastSuspects: [],
+    lastRestoreWarnings: [],
     lastSummary: {},
     jumpCursor: { key: "", index: -1 },
     ignoredSuspects: new Set(),
@@ -92,6 +93,7 @@
     state.lastOutputText = "";
     state.lastSpans = [];
     state.lastSuspects = [];
+    state.lastRestoreWarnings = [];
     state.lastSummary = {};
     state.jumpCursor = { key: "", index: -1 };
     $("summaryStats").textContent = "";
@@ -440,14 +442,28 @@
     const active = state.lastSuspects.filter(
       (s) => !state.ignoredSuspects.has(`${s.kind}:${s.value}`)
     );
-    const warnCount = active.filter((s) => s.severity === "warn").length;
+    const restoreWarnings = state.lastRestoreWarnings || [];
+    const warnCount =
+      active.filter((s) => s.severity === "warn").length + restoreWarnings.length;
     badge.textContent = String(warnCount);
     badge.classList.toggle("hidden", warnCount === 0);
 
-    if (!active.length) {
+    if (!active.length && !restoreWarnings.length) {
       list.innerHTML = '<div class="empty-hint">未发现可疑未脱敏残留项。</div>';
       return;
     }
+
+    restoreWarnings.forEach((w) => {
+      const div = document.createElement("div");
+      div.className = "audit-item";
+      div.innerHTML = `
+        <div class="audit-meta">
+          <div class="audit-val">${escapeHtml(w.location)} · ${escapeHtml(w.value)}</div>
+          <div class="audit-reason">${escapeHtml(w.reason)} — ${escapeHtml(w.preview || "")}</div>
+        </div>
+      `;
+      list.appendChild(div);
+    });
 
     active.forEach((s) => {
       const div = document.createElement("div");
@@ -662,6 +678,7 @@
         state.lastOutputText = data.masked_text || "";
         state.lastSpans = data.spans || [];
         state.lastSuspects = data.suspects || [];
+        state.lastRestoreWarnings = [];
         state.lastSummary = data.summary || {};
         state.jumpCursor = { key: "", index: -1 };
         const sum = state.lastSummary;
@@ -685,8 +702,11 @@
         state.lastOutputText = data.restored_text || "";
         state.lastSpans = [];
         state.lastSuspects = [];
+        state.lastRestoreWarnings = data.residual_warnings || [];
         state.jumpCursor = { key: "", index: -1 };
-        $("summaryStats").textContent = `已还原 ${data.restored_count || 0} 处`;
+        const bucketCnt = data.bucket_restored_count || 0;
+        const warnCnt = state.lastRestoreWarnings.length;
+        $("summaryStats").textContent = `已还原 ${data.restored_count || 0} 处（网段反推 ${bucketCnt} 处）${warnCnt ? ` · 残余待核查 ${warnCnt} 处` : ""}`;
         renderOutput();
         if (state.viewMode === "compare") {
           setViewMode("edit");
@@ -758,11 +778,93 @@
     }
   }
 
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  function downloadBase64Xlsx(filename, b64) {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleXlsxFile(file) {
+    if (!state.currentProject || !file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const content_base64 = arrayBufferToBase64(buf);
+      if (state.mode === "mask") {
+        const data = await api("/api/mask/xlsx", {
+          method: "POST",
+          body: JSON.stringify({
+            project_id: state.currentProject.id,
+            filename: file.name,
+            content_base64,
+            vendors: getSelectedVendors(),
+            ip_mode: $("ipModeSelect").value,
+            mask_description: $("maskDescCheck").checked,
+            one_way_secrets: $("oneWaySecretsCheck").checked,
+            omit_cert_chain: $("omitCertChainCheck").checked,
+          }),
+        });
+        downloadBase64Xlsx(data.filename, data.content_base64);
+        state.lastSuspects = data.suspects || [];
+        state.lastRestoreWarnings = [];
+        const sum = data.summary || {};
+        $("summaryStats").textContent = `Excel 脱敏完成：替换 ${sum.total_replacements || 0} 处 · 风险告警 ${sum.suspect_count || 0} 条`;
+        renderAudit();
+        await Promise.all([loadMapping(), loadAuditData()]);
+        showToast(`已生成脱敏文件 ${data.filename}`);
+      } else {
+        const data = await api("/api/restore/xlsx", {
+          method: "POST",
+          body: JSON.stringify({
+            project_id: state.currentProject.id,
+            filename: file.name,
+            content_base64,
+          }),
+        });
+        downloadBase64Xlsx(data.filename, data.content_base64);
+        state.lastSuspects = [];
+        state.lastRestoreWarnings = data.residual_warnings || [];
+        const exactCnt = (data.restored_count || 0) - (data.bucket_restored_count || 0);
+        const bucketCnt = data.bucket_restored_count || 0;
+        const warnCnt = state.lastRestoreWarnings.length;
+        $("summaryStats").textContent = `Excel 还原完成：精确 ${exactCnt} 处 · 网段反推 ${bucketCnt} 处 · 残余待核查 ${warnCnt} 处`;
+        renderAudit();
+        await loadAuditData();
+        showToast(`已导出还原文件 ${data.filename}`);
+      }
+    } catch (err) {
+      showToast(`Excel 处理失败: ${err.message}`, true);
+    }
+  }
+
   function setMode(mode) {
     state.mode = mode;
     $("modeMaskBtn").classList.toggle("active", mode === "mask");
     $("modeRestoreBtn").classList.toggle("active", mode === "restore");
     $("runActionBtn").textContent = mode === "mask" ? "执行脱敏" : "执行还原";
+    $("xlsxActionBtn").textContent = mode === "mask" ? "导入 .xlsx 脱敏" : "导入 .xlsx 还原导回";
     $("vendorGroup").classList.toggle("hidden", mode === "restore");
     $("maskOptionsGroup").classList.toggle("hidden", mode === "restore");
     if (mode === "restore" && state.viewMode === "compare") {
@@ -779,6 +881,14 @@
     $("modeMaskBtn").addEventListener("click", () => setMode("mask"));
     $("modeRestoreBtn").addEventListener("click", () => setMode("restore"));
     $("runActionBtn").addEventListener("click", runAction);
+    $("xlsxActionBtn").addEventListener("click", () => $("xlsxFileInput").click());
+    $("xlsxFileInput").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) {
+        await handleXlsxFile(file);
+        e.target.value = "";
+      }
+    });
     $("pasteAndRunBtn").addEventListener("click", pasteAndRun);
     $("copyOutputBtn").addEventListener("click", copyOutput);
     $("clearInputBtn").addEventListener("click", () => {
@@ -787,6 +897,7 @@
       state.lastOutputText = "";
       state.lastSpans = [];
       state.lastSuspects = [];
+      state.lastRestoreWarnings = [];
       state.jumpCursor = { key: "", index: -1 };
       $("summaryStats").textContent = "";
       renderOutput();

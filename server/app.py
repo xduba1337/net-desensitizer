@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import mimetypes
 import re
@@ -13,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from adapters.clipboard import read_clipboard, write_clipboard
+from adapters.xlsx_adapter import mask_xlsx_bytes, restore_xlsx_bytes
 from core.engine import mask_text, restore_text
 from core.mapper import ProjectMapper
 from core.models import ProjectConfig
@@ -63,6 +66,16 @@ def _is_loopback_origin(origin_header: str | None) -> bool:
         return False
     host = (parsed.hostname or "").lower()
     return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _safe_xlsx_output_name(filename: str, suffix: str) -> str:
+    base = Path(str(filename or "workbook.xlsx")).name
+    if base.lower().endswith(".xlsx"):
+        stem = base[:-5]
+    else:
+        stem = base
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", stem).strip() or "workbook"
+    return f"{stem}{suffix}.xlsx"
 
 
 def find_free_port(preferred_port: int = 18765, max_tries: int = 50) -> int:
@@ -320,6 +333,47 @@ class DesensitizerRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(result.to_dict())
                 return
 
+            if path == "/api/mask/xlsx":
+                pid = validate_project_id(str(body.get("project_id", "default")))
+                filename = str(body.get("filename", "workbook.xlsx"))
+                b64 = str(body.get("content_base64", ""))
+                try:
+                    raw_bytes = base64.b64decode(b64, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise ValueError("Invalid content_base64") from exc
+                project = self.server.storage.get_project(pid)
+                mapper = ProjectMapper(self.server.storage.load_mapping_data(pid))
+                result = mask_xlsx_bytes(
+                    data=raw_bytes,
+                    project=project,
+                    mapper=mapper,
+                    vendors=body.get("vendors"),
+                    ip_mode=body.get("ip_mode"),
+                    mask_description=body.get("mask_description"),
+                    one_way_secrets=body.get("one_way_secrets"),
+                    omit_cert_chain=body.get("omit_cert_chain"),
+                )
+                self.server.storage.save_mapping_data(pid, mapper.to_dict())
+                out_name = _safe_xlsx_output_name(filename, "_masked")
+                if result.suspects:
+                    self.server.storage.append_audit_log(
+                        pid,
+                        event="mask_xlsx",
+                        suspects=[s.to_dict() for s in result.suspects],
+                        summary=result.summary,
+                        detail={"filename": out_name},
+                    )
+                self._send_json(
+                    {
+                        "filename": out_name,
+                        "content_base64": base64.b64encode(result.output_bytes).decode("ascii"),
+                        "summary": result.summary,
+                        "sheet_stats": result.sheet_stats,
+                        "suspects": [s.to_dict() for s in result.suspects],
+                    }
+                )
+                return
+
             if path == "/api/restore":
                 pid = validate_project_id(str(body.get("project_id", "default")))
                 text = str(body.get("text", ""))
@@ -327,6 +381,39 @@ class DesensitizerRequestHandler(BaseHTTPRequestHandler):
                 mapper = ProjectMapper(self.server.storage.load_mapping_data(pid))
                 result = restore_text(text=text, mapper=mapper)
                 self._send_json(result.to_dict())
+                return
+
+            if path == "/api/restore/xlsx":
+                pid = validate_project_id(str(body.get("project_id", "default")))
+                filename = str(body.get("filename", "workbook.xlsx"))
+                b64 = str(body.get("content_base64", ""))
+                try:
+                    raw_bytes = base64.b64decode(b64, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise ValueError("Invalid content_base64") from exc
+                self.server.storage.get_project(pid)
+                mapper = ProjectMapper(self.server.storage.load_mapping_data(pid))
+                result = restore_xlsx_bytes(data=raw_bytes, mapper=mapper)
+                out_name = _safe_xlsx_output_name(filename, "_restored")
+                if result.residual_warnings:
+                    self.server.storage.append_audit_log(
+                        pid,
+                        event="restore_xlsx",
+                        detail={
+                            "filename": out_name,
+                            "residual_count": len(result.residual_warnings),
+                        },
+                    )
+                self._send_json(
+                    {
+                        "filename": out_name,
+                        "content_base64": base64.b64encode(result.output_bytes).decode("ascii"),
+                        "restored_count": result.restored_count,
+                        "bucket_restored_count": result.bucket_restored_count,
+                        "sheet_stats": result.sheet_stats,
+                        "residual_warnings": [w.to_dict() for w in result.residual_warnings],
+                    }
+                )
                 return
 
             if path == "/api/clipboard":

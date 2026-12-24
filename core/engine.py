@@ -162,6 +162,8 @@ def mask_text(
     )
 
 
-def restore_text(text: str, mapper: ProjectMapper) -> RestoreResult:
+def restore_text(
+    text: str, mapper: ProjectMapper, location_prefix: str | None = None
+) -> RestoreResult:
     """Pass 4: Single-pass longest-first reversible restoration."""
-    return mapper.restore_text(text)
+    return mapper.restore_text(text, location_prefix=location_prefix)
