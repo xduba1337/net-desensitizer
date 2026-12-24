@@ -92,6 +92,7 @@ def mask_text(
     ip_mode: str | None = None,
     mask_description: bool | None = None,
     one_way_secrets: bool | None = None,
+    omit_cert_chain: bool | None = None,
 ) -> MaskResult:
     """Execute full desensitization pipeline and return masked text, spans, summary, and suspects."""
     active_vendors = list(project.vendors) if vendors is None else list(vendors)
@@ -103,6 +104,9 @@ def mask_text(
     )
     active_one_way = (
         project.one_way_secrets if one_way_secrets is None else bool(one_way_secrets)
+    )
+    active_omit_cert_chain = (
+        project.omit_cert_chain if omit_cert_chain is None else bool(omit_cert_chain)
     )
 
     tracker = SpanTracker()
@@ -121,6 +125,7 @@ def mask_text(
         mapper=mapper,
         mask_description=active_mask_desc,
         one_way_secrets=active_one_way,
+        omit_cert_chain=active_omit_cert_chain,
     )
 
     # Pass 3: Network and general entity rules
@@ -147,6 +152,7 @@ def mask_text(
         "ip_mode": active_ip_mode,
         "mask_description": active_mask_desc,
         "one_way_secrets": active_one_way,
+        "omit_cert_chain": active_omit_cert_chain,
     }
     return MaskResult(
         masked_text=masked_text,

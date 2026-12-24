@@ -61,12 +61,18 @@
         "enable-secret-password",
         "username-secret-password",
         "snmp-server-community",
+        "snmp-server-host",
+        "snmp-server-user",
         "crypto-isakmp-key",
         "pre-shared-key",
         "tacacs-radius-key",
+        "tacacs-radius-server-key",
+        "line-password",
         "key-string",
         "ospf-auth-key",
-        "bgp-neighbor-password"
+        "bgp-neighbor-password",
+        "ntp-authentication-key",
+        "fhrp-authentication"
       ]
     }
   }

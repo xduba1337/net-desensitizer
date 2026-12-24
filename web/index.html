@@ -45,6 +45,9 @@
         <label class="chip-check" title="密文单向替换为 [SECRET_REDACTED]，不写入映射表">
           <input type="checkbox" id="oneWaySecretsCheck" />单向密文
         </label>
+        <label class="chip-check" title="将思科 crypto pki certificate chain 略写为 ! [certificate omitted]（不可逆）">
+          <input type="checkbox" id="omitCertChainCheck" />略过证书链
+        </label>
       </div>
 
       <button id="runActionBtn" class="btn btn-primary" type="button" title="快捷键 Ctrl+Enter">
@@ -53,7 +56,15 @@
     </div>
   </header>
 
-  <main class="workspace">
+  <div class="workspace-bar">
+    <div class="segmented" role="tablist" aria-label="界面视图">
+      <button id="viewEditBtn" class="seg-btn active" type="button" data-view="edit">编辑-脱敏</button>
+      <button id="viewCompareBtn" class="seg-btn" type="button" data-view="compare">脱敏后文本对照</button>
+    </div>
+    <span class="workspace-bar-hint">「编辑-脱敏」用于粘贴与调整配置；「脱敏后文本对照」支持左右同行对齐显示及从对照表点击原值直接跳转</span>
+  </div>
+
+  <main id="editWorkspace" class="workspace">
     <section class="pane">
       <div class="pane-header">
         <div class="pane-title">输入文本</div>
@@ -97,10 +108,45 @@
     </section>
   </main>
 
+  <section id="compareWorkspace" class="compare-workspace hidden">
+    <div class="pane compare-pane">
+      <div class="pane-header">
+        <div class="pane-title">
+          脱敏后文本对照（左右同行）
+          <span id="compareStats" class="stats-inline"></span>
+        </div>
+        <div class="pane-actions">
+          <button id="compareBackEditBtn" class="btn btn-sm" type="button">返回编辑-脱敏</button>
+          <button id="compareCopyOutputBtn" class="btn btn-sm btn-accent" type="button">一键复制结果</button>
+        </div>
+      </div>
+      <div id="compareScrollWrap" class="compare-scroll-wrap">
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th class="col-ln">原行</th>
+              <th class="col-code">原文（输入）</th>
+              <th class="col-ln">脱敏行</th>
+              <th class="col-code">脱敏后文本（输出）</th>
+            </tr>
+          </thead>
+          <tbody id="compareTableBody">
+            <tr>
+              <td colspan="4" class="empty-hint">请先在「编辑-脱敏」模式下执行脱敏，即可查看左右同行对照。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
   <section class="bottom-panel">
     <div class="tabs-bar">
       <button class="tab-btn active" type="button" data-tab="audit">
         审计与风险提醒 <span id="auditBadge" class="badge hidden">0</span>
+      </button>
+      <button class="tab-btn" type="button" data-tab="auditLog">
+        审计日志 <span id="auditLogBadge" class="badge badge-muted">0</span>
       </button>
       <button class="tab-btn" type="button" data-tab="mapping">
         替换对照表 <span id="mappingBadge" class="badge badge-muted">0</span>
@@ -112,8 +158,32 @@
     </div>
 
     <div id="tabAudit" class="tab-content active">
+      <div class="toolbar-inline">
+        <span class="toolbar-hint">每次脱敏告警与忽略操作均自动写入本地日志（local_data/audit/）</span>
+        <button id="saveAuditLogBtn" class="btn btn-sm" type="button">保存当前日志快照</button>
+        <button id="jumpToAuditLogBtn" class="btn btn-sm btn-primary" type="button">跳转查看审计日志 →</button>
+      </div>
       <div id="auditList" class="audit-list">
         <div class="empty-hint">执行脱敏后，此处会列出疑似漏脱的组织词、残余凭证关键字、高熵长串及 description 提醒。</div>
+      </div>
+    </div>
+
+    <div id="tabAuditLog" class="tab-content">
+      <div class="toolbar-inline">
+        <button id="exportAuditLogBtn" class="btn btn-sm" type="button">导出日志 (.json)</button>
+        <button id="refreshAuditLogBtn" class="btn btn-sm" type="button">刷新</button>
+        <button id="clearAuditLogBtn" class="btn btn-sm btn-danger" type="button">清空历史日志</button>
+        <button id="backToAuditBtn" class="btn btn-sm" type="button">← 返回风险提醒</button>
+      </div>
+      <div class="audit-log-grid">
+        <div class="dict-card">
+          <h3>已忽略的审计项（防误点可恢复）</h3>
+          <ul id="ignoredAuditList" class="item-list"></ul>
+        </div>
+        <div class="dict-card">
+          <h3>已保存审计日志记录</h3>
+          <div id="auditHistoryList" class="audit-history-list"></div>
+        </div>
       </div>
     </div>
 

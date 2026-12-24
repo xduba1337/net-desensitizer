@@ -6,6 +6,7 @@ import json
 import os
 import re
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -53,16 +54,18 @@ def _slugify_id(name: str, existing_ids: set[str]) -> str:
 
 
 class LocalStorage:
-    """Manages local_data/projects/ and local_data/mappings/ with atomic writes."""
+    """Manages local_data/projects/, mappings/, and audit/ with atomic writes."""
 
     def __init__(self, base_dir: Path | str | None = None) -> None:
         self.base_dir = Path(base_dir) if base_dir is not None else DEFAULT_LOCAL_DATA_DIR
         self.projects_dir = self.base_dir / "projects"
         self.mappings_dir = self.base_dir / "mappings"
+        self.audit_dir = self.base_dir / "audit"
 
     def ensure_dirs(self) -> None:
         self.projects_dir.mkdir(parents=True, exist_ok=True)
         self.mappings_dir.mkdir(parents=True, exist_ok=True)
+        self.audit_dir.mkdir(parents=True, exist_ok=True)
 
     def _project_path(self, project_id: str) -> Path:
         pid = validate_project_id(project_id)
@@ -71,6 +74,10 @@ class LocalStorage:
     def _mapping_path(self, project_id: str) -> Path:
         pid = validate_project_id(project_id)
         return self.mappings_dir / f"{pid}.mapping.json"
+
+    def _audit_path(self, project_id: str) -> Path:
+        pid = validate_project_id(project_id)
+        return self.audit_dir / f"{pid}.audit.json"
 
     def ensure_default_project(self) -> ProjectConfig:
         self.ensure_dirs()
@@ -207,3 +214,118 @@ class LocalStorage:
         path = self._mapping_path(project_id)
         if path.is_file():
             path.unlink()
+
+    @staticmethod
+    def _now_iso() -> str:
+        return datetime.now().astimezone().isoformat(timespec="seconds")
+
+    def load_audit_data(self, project_id: str) -> dict[str, Any]:
+        pid = validate_project_id(project_id)
+        path = self._audit_path(pid)
+        if not path.is_file():
+            return {"project_id": pid, "ignored": [], "logs": []}
+        with path.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        data.setdefault("project_id", pid)
+        data.setdefault("ignored", [])
+        data.setdefault("logs", [])
+        return data
+
+    def save_audit_data(self, project_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        pid = validate_project_id(project_id)
+        payload = {
+            "project_id": pid,
+            "ignored": list(data.get("ignored", [])),
+            "logs": list(data.get("logs", [])),
+        }
+        _atomic_write_json(self._audit_path(pid), payload)
+        return payload
+
+    def append_audit_log(
+        self,
+        project_id: str,
+        event: str,
+        suspects: list[dict[str, Any]] | None = None,
+        summary: dict[str, Any] | None = None,
+        detail: dict[str, Any] | None = None,
+        max_logs: int = 100,
+    ) -> dict[str, Any]:
+        data = self.load_audit_data(project_id)
+        entry: dict[str, Any] = {
+            "id": f"log_{len(data['logs']) + 1}_{int(datetime.now().timestamp() * 1000)}",
+            "timestamp": self._now_iso(),
+            "event": str(event),
+            "suspects": list(suspects or []),
+            "summary": dict(summary or {}),
+        }
+        if detail:
+            entry["detail"] = dict(detail)
+        logs = [entry] + list(data.get("logs", []))
+        data["logs"] = logs[:max_logs]
+        return self.save_audit_data(project_id, data)
+
+    def ignore_audit_suspect(
+        self,
+        project_id: str,
+        kind: str,
+        value: str,
+        reason: str = "",
+        line_no: int = 0,
+        line_preview: str = "",
+    ) -> dict[str, Any]:
+        clean_kind = str(kind).strip()
+        clean_val = str(value).strip()
+        if not clean_kind or not clean_val:
+            raise ValueError("kind and value are required")
+        data = self.load_audit_data(project_id)
+        ignored = list(data.get("ignored", []))
+        if not any(
+            item.get("kind") == clean_kind and item.get("value") == clean_val
+            for item in ignored
+        ):
+            ignored.insert(
+                0,
+                {
+                    "kind": clean_kind,
+                    "value": clean_val,
+                    "reason": str(reason).strip(),
+                    "line_no": int(line_no or 0),
+                    "line_preview": str(line_preview).strip()[:160],
+                    "ignored_at": self._now_iso(),
+                },
+            )
+        data["ignored"] = ignored
+        self.save_audit_data(project_id, data)
+        return self.append_audit_log(
+            project_id,
+            event="ignore",
+            detail={
+                "kind": clean_kind,
+                "value": clean_val,
+                "reason": str(reason).strip(),
+                "line_no": int(line_no or 0),
+            },
+        )
+
+    def unignore_audit_suspect(
+        self, project_id: str, kind: str, value: str
+    ) -> dict[str, Any]:
+        clean_kind = str(kind).strip()
+        clean_val = str(value).strip()
+        data = self.load_audit_data(project_id)
+        data["ignored"] = [
+            item
+            for item in data.get("ignored", [])
+            if not (item.get("kind") == clean_kind and item.get("value") == clean_val)
+        ]
+        self.save_audit_data(project_id, data)
+        return self.append_audit_log(
+            project_id,
+            event="unignore",
+            detail={"kind": clean_kind, "value": clean_val},
+        )
+
+    def clear_audit_logs(self, project_id: str) -> dict[str, Any]:
+        data = self.load_audit_data(project_id)
+        data["logs"] = []
+        return self.save_audit_data(project_id, data)

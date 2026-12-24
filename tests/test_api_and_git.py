@@ -58,6 +58,9 @@ class TestApiAndGitIsolation(unittest.TestCase):
         code, html = self._req("GET", "/")
         self.assertEqual(code, 200)
         self.assertIn("Net-Desensitizer", html)
+        self.assertIn("viewEditBtn", html)
+        self.assertIn("viewCompareBtn", html)
+        self.assertIn("compareTableBody", html)
 
         # List default project
         code, data = self._req("GET", "/api/projects")
@@ -107,6 +110,42 @@ class TestApiAndGitIsolation(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(ddata["ok"])
 
+        # Audit log persistence: mask with suspect -> ignore -> unignore -> manual_save -> clear logs
+        suspect_sample = "api token AbCdEfGhIjKlMnOpQrSt123456\n"
+        code, _ = self._req("POST", "/api/mask", {"project_id": pid, "text": suspect_sample})
+        self.assertEqual(code, 200)
+        code, audit_data = self._req("GET", f"/api/projects/{pid}/audit")
+        self.assertEqual(code, 200)
+        self.assertGreaterEqual(len(audit_data["logs"]), 2)
+
+        code, audit_data = self._req(
+            "POST",
+            f"/api/projects/{pid}/audit/ignore",
+            {"kind": "high_entropy", "value": "AbCdEfGhIjKlMnOpQrSt123456", "line_no": 1},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(len(audit_data["ignored"]), 1)
+
+        code, audit_data = self._req(
+            "POST",
+            f"/api/projects/{pid}/audit/log",
+            {"suspects": [], "summary": {"suspect_count": 0}, "note": "manual"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(audit_data["logs"][0]["event"], "manual_save")
+
+        code, audit_data = self._req(
+            "POST",
+            f"/api/projects/{pid}/audit/unignore",
+            {"kind": "high_entropy", "value": "AbCdEfGhIjKlMnOpQrSt123456"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(len(audit_data["ignored"]), 0)
+
+        code, audit_data = self._req("DELETE", f"/api/projects/{pid}/audit")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(audit_data["logs"]), 0)
+
         # Security: reject foreign Origin and Host
         code, _ = self._req("GET", "/api/projects", headers={"Origin": "https://evil.example.com"})
         self.assertEqual(code, 403)
@@ -135,8 +174,10 @@ class TestApiAndGitIsolation(unittest.TestCase):
             (gpath / ".gitignore").write_text(gitignore, encoding="utf-8")
             (gpath / "local_data" / "projects").mkdir(parents=True)
             (gpath / "local_data" / "mappings").mkdir(parents=True)
+            (gpath / "local_data" / "audit").mkdir(parents=True)
             (gpath / "local_data" / "projects" / "real_client.json").write_text("{}", encoding="utf-8")
             (gpath / "local_data" / "mappings" / "real_client.mapping.json").write_text("{}", encoding="utf-8")
+            (gpath / "local_data" / "audit" / "real_client.audit.json").write_text("{}", encoding="utf-8")
             subprocess.run(["git", "init"], cwd=gpath, check=True, capture_output=True)
             res = subprocess.run(
                 ["git", "-c", f"safe.directory={gpath.as_posix()}", "status", "--porcelain"],

@@ -112,6 +112,7 @@ class ProjectConfig:
     ip_mode: str = "subnet_preserve"
     mask_description: bool = False
     one_way_secrets: bool = False
+    omit_cert_chain: bool = False
     dictionary: list[dict[str, str]] = field(default_factory=list)
     extra_whitelist: list[str] = field(default_factory=list)
 
@@ -123,6 +124,7 @@ class ProjectConfig:
             "ip_mode": self.ip_mode,
             "mask_description": bool(self.mask_description),
             "one_way_secrets": bool(self.one_way_secrets),
+            "omit_cert_chain": bool(self.omit_cert_chain),
             "dictionary": [
                 {"value": str(item["value"]), "category": str(item.get("category", "ORG"))}
                 for item in self.dictionary
@@ -164,6 +166,7 @@ class ProjectConfig:
             ip_mode=ip_mode,
             mask_description=bool(data.get("mask_description", False)),
             one_way_secrets=bool(data.get("one_way_secrets", False)),
+            omit_cert_chain=bool(data.get("omit_cert_chain", False)),
             dictionary=dictionary,
             extra_whitelist=extra_wl,
         )

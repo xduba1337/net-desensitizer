@@ -94,17 +94,35 @@ CISCO_ENABLE_RE = re.compile(
 CISCO_USERNAME_RE = re.compile(
     r"(?im)^\s*username\s+(\S+)\s+[^\n]*?(?:secret|password)\s+(?:[05789]\s+)?(\S+)"
 )
+CISCO_USER_ONLY_RE = re.compile(r"(?im)^\s*username\s+(\S+)")
 CISCO_SNMP_COMMUNITY_RE = re.compile(
-    r"(?im)\bsnmp-server\s+community\s+(\S+)\s+(?:RO|RW)\b"
+    r"(?im)\bsnmp-server\s+community\s+(\S+)"
+)
+CISCO_SNMP_HOST_RE = re.compile(
+    r"(?im)\bsnmp-server\s+host\s+\S+(?:\s+(?:vrf\s+\S+|traps|informs|version\s+(?:1|2c|3\s+(?:noauth|auth|priv))))*\s+"
+    r"(?!udp-port\b|vrf\b|traps\b|informs\b|version\b)(\S+)"
+)
+CISCO_SNMP_USER_RE = re.compile(
+    r"(?im)\bsnmp-server\s+user\s+(\S+)\s+\S+(?:\s+v3)?(?:\s+encrypted)?\s+auth\s+(?:md5|sha|sha-256|sha-512)\s+(\S+)"
+    r"(?:[^\n]*?\bpriv\s+(?:des|3des|aes\s+(?:128|192|256))\s+(\S+))?"
 )
 CISCO_ISAKMP_KEY_RE = re.compile(
     r"(?im)\bcrypto\s+isakmp\s+key\s+(?:[06]\s+)?(\S+)"
 )
 CISCO_PSK_RE = re.compile(
-    r"(?im)\bpre-shared-key\s+(?:(?:local|remote)\s+)?(?:[06]\s+)?(\S+)"
+    r"(?im)\bpre-shared-key\s+(?:(?:address\s+\S+(?:\s+\S+)?\s+key|local|remote)\s+)?(?:[06]\s+)?(\S+)"
 )
 CISCO_AAA_KEY_RE = re.compile(
     r"(?im)\b(?:tacacs-server|radius-server)\s+key\s+(?:[07]\s+)?(\S+)"
+)
+CISCO_TACACS_RADIUS_HOST_KEY_RE = re.compile(
+    r"(?im)\b(?:tacacs-server|radius-server)\s+host\s+\S+[^\n]*?\bkey\s+(?:[07]\s+)?(\S+)"
+)
+CISCO_SERVER_KEY_RE = re.compile(
+    r"(?im)^\s*key\s+(?:[067]\s+(\S+)|(?!(?:\d{1,5})\s*$)(\S+))"
+)
+CISCO_LINE_PWD_RE = re.compile(
+    r"(?im)^\s*password\s+(?!encryption\b)(?:[07]\s+)?(\S+)"
 )
 CISCO_KEY_STRING_RE = re.compile(r"(?im)\bkey-string\s+(?:[07]\s+)?(\S+)")
 CISCO_OSPF_AUTH_RE = re.compile(
@@ -112,6 +130,15 @@ CISCO_OSPF_AUTH_RE = re.compile(
 )
 CISCO_BGP_PWD_RE = re.compile(
     r"(?im)\bneighbor\s+\S+\s+password\s+(?:[07]\s+)?(\S+)"
+)
+CISCO_NTP_AUTH_KEY_RE = re.compile(
+    r"(?im)\bntp\s+authentication-key\s+\d+\s+(?:md5|sha1|sha256)\s+(?:[07]\s+)?(\S+)"
+)
+CISCO_FHRP_AUTH_RE = re.compile(
+    r"(?im)\b(?:standby|vrrp)\s+\d+\s+authentication\s+(?:md5\s+key-string\s+(?:[07]\s+)?|(?!md5\b)(?:text\s+)?)(\S+)"
+)
+CISCO_CERT_CHAIN_RE = re.compile(
+    r"(?im)^([ \t]*)crypto\s+pki\s+certificate\s+chain\s+\S+[^\n]*(?:\r?\n\1[ \t]+[^\r\n]+)*"
 )
 
 
@@ -233,6 +260,7 @@ def apply_vendor_rules(
     mapper: ProjectMapper,
     mask_description: bool = False,
     one_way_secrets: bool = False,
+    omit_cert_chain: bool = False,
 ) -> None:
     """Apply Pass 2 rules in strict vendor-scoped order."""
     vendor_set = {v.strip().lower() for v in vendors if v.strip()}
@@ -341,20 +369,57 @@ def apply_vendor_rules(
         for m in CISCO_USERNAME_RE.finditer(text):
             _add_user_group(text, m, 1, tracker, mapper, "cisco_username")
             _add_secret_group(text, m, 2, tracker, mapper, "cisco_username_secret", one_way_secrets)
+        for m in CISCO_USER_ONLY_RE.finditer(text):
+            _add_user_group(text, m, 1, tracker, mapper, "cisco_username")
         for m in CISCO_SNMP_COMMUNITY_RE.finditer(text):
             _add_secret_group(text, m, 1, tracker, mapper, "cisco_snmp_community", one_way_secrets)
+        for m in CISCO_SNMP_HOST_RE.finditer(text):
+            _add_secret_group(text, m, 1, tracker, mapper, "cisco_snmp_host_community", one_way_secrets)
+        for m in CISCO_SNMP_USER_RE.finditer(text):
+            _add_user_group(text, m, 1, tracker, mapper, "cisco_snmp_user")
+            _add_secret_group(text, m, 2, tracker, mapper, "cisco_snmp_auth_key", one_way_secrets)
+            if m.lastindex and m.lastindex >= 3 and m.group(3) is not None:
+                _add_secret_group(text, m, 3, tracker, mapper, "cisco_snmp_priv_key", one_way_secrets)
         for m in CISCO_ISAKMP_KEY_RE.finditer(text):
             _add_secret_group(text, m, 1, tracker, mapper, "cisco_isakmp_key", one_way_secrets)
         for m in CISCO_PSK_RE.finditer(text):
             _add_secret_group(text, m, 1, tracker, mapper, "cisco_psk", one_way_secrets)
         for m in CISCO_AAA_KEY_RE.finditer(text):
             _add_secret_group(text, m, 1, tracker, mapper, "cisco_aaa_key", one_way_secrets)
+        for m in CISCO_TACACS_RADIUS_HOST_KEY_RE.finditer(text):
+            _add_secret_group(text, m, 1, tracker, mapper, "cisco_aaa_host_key", one_way_secrets)
+        for m in CISCO_SERVER_KEY_RE.finditer(text):
+            group_idx = 1 if m.group(1) is not None else 2
+            _add_secret_group(text, m, group_idx, tracker, mapper, "cisco_server_key", one_way_secrets)
+        for m in CISCO_LINE_PWD_RE.finditer(text):
+            _add_secret_group(text, m, 1, tracker, mapper, "cisco_line_password", one_way_secrets)
         for m in CISCO_KEY_STRING_RE.finditer(text):
             _add_secret_group(text, m, 1, tracker, mapper, "cisco_key_string", one_way_secrets)
         for m in CISCO_OSPF_AUTH_RE.finditer(text):
             _add_secret_group(text, m, 1, tracker, mapper, "cisco_ospf_auth", one_way_secrets)
         for m in CISCO_BGP_PWD_RE.finditer(text):
             _add_secret_group(text, m, 1, tracker, mapper, "cisco_bgp_password", one_way_secrets)
+        for m in CISCO_NTP_AUTH_KEY_RE.finditer(text):
+            _add_secret_group(text, m, 1, tracker, mapper, "cisco_ntp_auth_key", one_way_secrets)
+        for m in CISCO_FHRP_AUTH_RE.finditer(text):
+            _add_secret_group(text, m, 1, tracker, mapper, "cisco_fhrp_auth", one_way_secrets)
+        if omit_cert_chain:
+            for m in CISCO_CERT_CHAIN_RE.finditer(text):
+                cs, ce = m.start(), m.end()
+                if cs >= ce or tracker.is_protected(cs, ce):
+                    continue
+                indent = m.group(1)
+                tracker.replace_overlapping_matches(
+                    RuleMatch(
+                        start=cs,
+                        end=ce,
+                        original=text[cs:ce],
+                        masked=f"{indent}! [certificate omitted]",
+                        category="CERT",
+                        rule="cisco_cert_chain_omit",
+                        one_way=True,
+                    )
+                )
 
     # Pass 2.5: Strict full-line description masking
     if mask_description:

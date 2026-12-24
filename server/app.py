@@ -32,6 +32,10 @@ _SAMPLE_FILES = {
 _PROJECT_ROUTE_RE = re.compile(r"^/api/projects/([A-Za-z0-9_-]{1,64})$")
 _PROJECT_DICT_ADD_RE = re.compile(r"^/api/projects/([A-Za-z0-9_-]{1,64})/dictionary/add$")
 _PROJECT_MAPPING_RE = re.compile(r"^/api/projects/([A-Za-z0-9_-]{1,64})/mapping$")
+_PROJECT_AUDIT_RE = re.compile(r"^/api/projects/([A-Za-z0-9_-]{1,64})/audit$")
+_PROJECT_AUDIT_IGNORE_RE = re.compile(r"^/api/projects/([A-Za-z0-9_-]{1,64})/audit/ignore$")
+_PROJECT_AUDIT_UNIGNORE_RE = re.compile(r"^/api/projects/([A-Za-z0-9_-]{1,64})/audit/unignore$")
+_PROJECT_AUDIT_LOG_RE = re.compile(r"^/api/projects/([A-Za-z0-9_-]{1,64})/audit/log$")
 _SAMPLE_ROUTE_RE = re.compile(r"^/api/samples/(huawei|h3c|cisco)$")
 
 
@@ -175,6 +179,13 @@ class DesensitizerRequestHandler(BaseHTTPRequestHandler):
                 mapper = ProjectMapper(self.server.storage.load_mapping_data(pid))
                 self._send_json({"entries": mapper.list_entries()})
                 return
+            m = _PROJECT_AUDIT_RE.match(path)
+            if m:
+                pid = validate_project_id(m.group(1))
+                self.server.storage.get_project(pid)
+                audit_data = self.server.storage.load_audit_data(pid)
+                self._send_json(audit_data)
+                return
             if path == "/api/clipboard":
                 text = read_clipboard()
                 self._send_json({"text": text})
@@ -227,7 +238,60 @@ class DesensitizerRequestHandler(BaseHTTPRequestHandler):
                 value = str(body.get("value", "")).strip()
                 category = str(body.get("category", "ORG")).strip().upper() or "ORG"
                 project = self.server.storage.add_dictionary_entry(pid, value, category)
+                self.server.storage.append_audit_log(
+                    pid,
+                    event="dict_add",
+                    detail={"value": value, "category": category},
+                )
                 self._send_json({"project": project.to_dict()})
+                return
+
+            m = _PROJECT_AUDIT_IGNORE_RE.match(path)
+            if m:
+                pid = validate_project_id(m.group(1))
+                self.server.storage.get_project(pid)
+                audit_data = self.server.storage.ignore_audit_suspect(
+                    pid,
+                    kind=str(body.get("kind", "")),
+                    value=str(body.get("value", "")),
+                    reason=str(body.get("reason", "")),
+                    line_no=int(body.get("line_no") or 0),
+                    line_preview=str(body.get("line_preview", "")),
+                )
+                self._send_json(audit_data)
+                return
+
+            m = _PROJECT_AUDIT_UNIGNORE_RE.match(path)
+            if m:
+                pid = validate_project_id(m.group(1))
+                self.server.storage.get_project(pid)
+                audit_data = self.server.storage.unignore_audit_suspect(
+                    pid,
+                    kind=str(body.get("kind", "")),
+                    value=str(body.get("value", "")),
+                )
+                self._send_json(audit_data)
+                return
+
+            m = _PROJECT_AUDIT_LOG_RE.match(path)
+            if m:
+                pid = validate_project_id(m.group(1))
+                self.server.storage.get_project(pid)
+                suspects = body.get("suspects")
+                if not isinstance(suspects, list):
+                    suspects = []
+                summary = body.get("summary")
+                if not isinstance(summary, dict):
+                    summary = {}
+                note = str(body.get("note", "")).strip()
+                audit_data = self.server.storage.append_audit_log(
+                    pid,
+                    event="manual_save",
+                    suspects=suspects,
+                    summary=summary,
+                    detail={"note": note} if note else None,
+                )
+                self._send_json(audit_data)
                 return
 
             if path == "/api/mask":
@@ -243,8 +307,16 @@ class DesensitizerRequestHandler(BaseHTTPRequestHandler):
                     ip_mode=body.get("ip_mode"),
                     mask_description=body.get("mask_description"),
                     one_way_secrets=body.get("one_way_secrets"),
+                    omit_cert_chain=body.get("omit_cert_chain"),
                 )
                 self.server.storage.save_mapping_data(pid, mapper.to_dict())
+                if result.suspects:
+                    self.server.storage.append_audit_log(
+                        pid,
+                        event="mask",
+                        suspects=[s.to_dict() for s in result.suspects],
+                        summary=result.summary,
+                    )
                 self._send_json(result.to_dict())
                 return
 
@@ -311,6 +383,13 @@ class DesensitizerRequestHandler(BaseHTTPRequestHandler):
                 self.server.storage.get_project(pid)
                 self.server.storage.clear_mapping(pid)
                 self._send_json({"ok": True})
+                return
+            m = _PROJECT_AUDIT_RE.match(path)
+            if m:
+                pid = validate_project_id(m.group(1))
+                self.server.storage.get_project(pid)
+                audit_data = self.server.storage.clear_audit_logs(pid)
+                self._send_json(audit_data)
                 return
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
         except FileNotFoundError as exc:

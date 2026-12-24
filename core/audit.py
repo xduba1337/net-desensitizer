@@ -14,9 +14,12 @@ SECRET_KEYWORD_RE = re.compile(
     r"(?i)\b(?:password|secret|key|token|cipher|community)\b"
 )
 SAFE_SECRET_LINE_RE = re.compile(
-    r"(?i)(?:password-control|public-key|rsa\s+local-key-pair|ssh\s+user.*authentication-type|key-pair|keypair)"
+    r"(?i)(?:password-control|public-key|rsa\s+local-key-pair|ssh\s+user.*authentication-type|"
+    r"key-pair|keypair|(?:no\s+)?service\s+password-encryption|(?:no\s+)?password\s+encryption\s+aes|"
+    r"crypto\s+key\s+generate|revocation-check)"
 )
 HIGH_ENTROPY_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z0-9+/=$!@#%^-]{20,}(?![A-Za-z0-9_])")
+SAFE_HIGH_ENTROPY_RE = re.compile(r"(?i)^system-cpp-police-[A-Za-z0-9-]+$")
 UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
@@ -120,6 +123,7 @@ def scan_suspects(masked_text: str) -> list[AuditSuspect]:
                     UUID_RE.match(token)
                     or VERSION_TOKEN_RE.match(token)
                     or INTERFACE_NAME_RE.match(token)
+                    or SAFE_HIGH_ENTROPY_RE.match(token)
                     or token.startswith("[")
                 ):
                     continue

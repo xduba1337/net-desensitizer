@@ -5,11 +5,16 @@
     projects: [],
     currentProject: null,
     mode: "mask",
+    viewMode: "edit",
     highlight: true,
+    lastInputText: "",
     lastOutputText: "",
     lastSpans: [],
     lastSuspects: [],
+    lastSummary: {},
+    jumpCursor: { key: "", index: -1 },
     ignoredSuspects: new Set(),
+    auditData: { ignored: [], logs: [] },
     mappingEntries: [],
   };
 
@@ -83,12 +88,24 @@
     const data = await api(`/api/projects/${encodeURIComponent(projectId)}`);
     state.currentProject = data.project;
     state.ignoredSuspects.clear();
+    state.lastInputText = "";
+    state.lastOutputText = "";
+    state.lastSpans = [];
+    state.lastSuspects = [];
+    state.lastSummary = {};
+    state.jumpCursor = { key: "", index: -1 };
+    $("summaryStats").textContent = "";
     setSelectedVendors(state.currentProject.vendors);
     $("ipModeSelect").value = state.currentProject.ip_mode || "subnet_preserve";
     $("maskDescCheck").checked = Boolean(state.currentProject.mask_description);
     $("oneWaySecretsCheck").checked = Boolean(state.currentProject.one_way_secrets);
+    $("omitCertChainCheck").checked = Boolean(state.currentProject.omit_cert_chain);
+    renderOutput();
+    if (state.viewMode === "compare") {
+      renderCompareView();
+    }
     renderDictionary();
-    await loadMapping();
+    await Promise.all([loadMapping(), loadAuditData()]);
   }
 
   async function saveCurrentProjectSettings() {
@@ -99,6 +116,7 @@
       ip_mode: $("ipModeSelect").value,
       mask_description: $("maskDescCheck").checked,
       one_way_secrets: $("oneWaySecretsCheck").checked,
+      omit_cert_chain: $("omitCertChainCheck").checked,
     };
     const data = await api(`/api/projects/${encodeURIComponent(payload.id)}`, {
       method: "PUT",
@@ -139,9 +157,16 @@
       tbody.appendChild(tr);
       return;
     }
+    const activeOriginals = new Set(state.lastSpans.map((s) => s.original));
     filtered.forEach((e) => {
+      const inCurrent = activeOriginals.has(e.original);
       const tr = document.createElement("tr");
+      tr.className = `mapping-row ${inCurrent ? "in-current" : "not-in-current"}`;
+      tr.title = inCurrent
+        ? "点击跳转到对应脱敏行（多次点击可循环跳转）"
+        : "当前文本未命中该词条（历史累计映射）";
       tr.innerHTML = `<td>${escapeHtml(e.category)}</td><td>${escapeHtml(e.original)}</td><td>${escapeHtml(e.masked)}</td><td>${e.count}</td>`;
+      tr.addEventListener("click", () => jumpToMappingEntry(e));
       tbody.appendChild(tr);
     });
   }
@@ -232,6 +257,181 @@
     hlEl.innerHTML = html || '<span class="empty-hint">（无输出）</span>';
   }
 
+  function setViewMode(view) {
+    state.viewMode = view === "compare" ? "compare" : "edit";
+    const isCompare = state.viewMode === "compare";
+    $("viewEditBtn").classList.toggle("active", !isCompare);
+    $("viewCompareBtn").classList.toggle("active", isCompare);
+    $("editWorkspace").classList.toggle("hidden", isCompare);
+    $("compareWorkspace").classList.toggle("hidden", !isCompare);
+    if (isCompare) {
+      renderCompareView();
+    }
+  }
+
+  function buildAlignedRows(origText, spans) {
+    if (!origText) return [];
+    const sorted = [...spans].sort((a, b) => a.orig_start - b.orig_start);
+    const rows = [];
+    let origLine = 1;
+    let maskedLine = 1;
+    let cursor = 0;
+
+    const makeRow = (oLine, mLine) => ({
+      origLineStart: oLine,
+      origLineEnd: oLine,
+      maskedLineStart: mLine,
+      maskedLineEnd: mLine,
+      origParts: [],
+      maskedParts: [],
+      spanIndices: [],
+    });
+
+    let currentRow = makeRow(origLine, maskedLine);
+
+    const appendPlain = (plain) => {
+      const segs = plain.split("\n");
+      if (segs[0]) {
+        const safe = escapeHtml(segs[0]);
+        currentRow.origParts.push(safe);
+        currentRow.maskedParts.push(safe);
+      }
+      for (let i = 1; i < segs.length; i++) {
+        rows.push(currentRow);
+        origLine += 1;
+        maskedLine += 1;
+        currentRow = makeRow(origLine, maskedLine);
+        if (segs[i]) {
+          const safe = escapeHtml(segs[i]);
+          currentRow.origParts.push(safe);
+          currentRow.maskedParts.push(safe);
+        }
+      }
+    };
+
+    sorted.forEach((s, idx) => {
+      if (s.orig_start < cursor || s.orig_end > origText.length) return;
+      if (s.orig_start > cursor) {
+        appendPlain(origText.slice(cursor, s.orig_start));
+      }
+      const origChunk = origText.slice(s.orig_start, s.orig_end);
+      const maskedChunk = s.masked;
+      const title = `[${s.category}] ${s.original} -> ${s.masked}`;
+      const catCls = `hl-${escapeHtml(s.category)}`;
+      currentRow.spanIndices.push(idx);
+      currentRow.origParts.push(
+        `<span class="hl-span ${catCls}" data-span-idx="${idx}" title="${escapeHtml(title)}">${escapeHtml(origChunk)}</span>`
+      );
+      currentRow.maskedParts.push(
+        `<span class="hl-span ${catCls}" data-span-idx="${idx}" title="${escapeHtml(title)}">${escapeHtml(maskedChunk)}</span>`
+      );
+      const origNl = (origChunk.match(/\n/g) || []).length;
+      const maskedNl = (maskedChunk.match(/\n/g) || []).length;
+      origLine += origNl;
+      maskedLine += maskedNl;
+      currentRow.origLineEnd = origLine;
+      currentRow.maskedLineEnd = maskedLine;
+      cursor = s.orig_end;
+    });
+
+    if (cursor < origText.length) {
+      appendPlain(origText.slice(cursor));
+    }
+    rows.push(currentRow);
+    return rows;
+  }
+
+  function renderCompareView() {
+    const tbody = $("compareTableBody");
+    const statsEl = $("compareStats");
+    tbody.innerHTML = "";
+
+    if (state.mode !== "mask" || !state.lastOutputText) {
+      statsEl.textContent = "";
+      tbody.innerHTML =
+        '<tr><td colspan="4" class="empty-hint">请先在「编辑-脱敏」模式下执行脱敏，即可查看左右同行对照。</td></tr>';
+      return;
+    }
+
+    const rows = buildAlignedRows(state.lastInputText, state.lastSpans);
+    const changedCount = rows.filter((r) => r.spanIndices.length > 0).length;
+    statsEl.textContent = `共 ${rows.length} 行 · 含脱敏改动 ${changedCount} 行`;
+
+    const frag = document.createDocumentFragment();
+    rows.forEach((r) => {
+      const tr = document.createElement("tr");
+      if (r.spanIndices.length > 0) {
+        tr.className = "row-changed";
+      }
+      const oLabel =
+        r.origLineStart === r.origLineEnd
+          ? String(r.origLineStart)
+          : `${r.origLineStart}-${r.origLineEnd}`;
+      const mLabel =
+        r.maskedLineStart === r.maskedLineEnd
+          ? String(r.maskedLineStart)
+          : `${r.maskedLineStart}-${r.maskedLineEnd}`;
+      tr.dataset.origLine = oLabel;
+      tr.dataset.maskedLine = mLabel;
+      tr.innerHTML = `
+        <td class="ln-cell">${oLabel}</td>
+        <td class="code-cell">${r.origParts.join("") || "&nbsp;"}</td>
+        <td class="ln-cell">${mLabel}</td>
+        <td class="code-cell">${r.maskedParts.join("") || "&nbsp;"}</td>
+      `;
+      frag.appendChild(tr);
+    });
+    tbody.appendChild(frag);
+  }
+
+  function jumpToMappingEntry(entry) {
+    if (state.mode !== "mask" || !state.lastOutputText) {
+      showToast("请先在「编辑-脱敏」模式下执行脱敏，再跳转定位", true);
+      return;
+    }
+    const sorted = [...state.lastSpans].sort((a, b) => a.orig_start - b.orig_start);
+    const matchedIndices = [];
+    sorted.forEach((s, idx) => {
+      if (s.original === entry.original || s.masked === entry.masked) {
+        matchedIndices.push(idx);
+      }
+    });
+    if (!matchedIndices.length) {
+      showToast(`当前文本未命中 "${entry.original}"（仅存在于历史映射表）`, true);
+      return;
+    }
+
+    if (state.jumpCursor.key === entry.original) {
+      state.jumpCursor.index = (state.jumpCursor.index + 1) % matchedIndices.length;
+    } else {
+      state.jumpCursor = { key: entry.original, index: 0 };
+    }
+    const targetSpanIdx = matchedIndices[state.jumpCursor.index];
+
+    if (state.viewMode !== "compare") {
+      setViewMode("compare");
+    }
+
+    const tbody = $("compareTableBody");
+    tbody.querySelectorAll(".jump-active").forEach((el) => el.classList.remove("jump-active"));
+
+    const spans = tbody.querySelectorAll(`span[data-span-idx="${targetSpanIdx}"]`);
+    if (!spans.length) {
+      showToast("未在对照表中找到对应位置", true);
+      return;
+    }
+    const tr = spans[0].closest("tr");
+    if (tr) {
+      tr.classList.add("jump-active");
+      tr.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+    spans.forEach((sp) => sp.classList.add("jump-active"));
+    const lineLabel = tr ? tr.dataset.origLine : "";
+    showToast(
+      `已跳转至第 ${lineLabel} 行：${entry.original} -> ${entry.masked}（${state.jumpCursor.index + 1}/${matchedIndices.length}）`
+    );
+  }
+
   function renderAudit() {
     const list = $("auditList");
     const badge = $("auditBadge");
@@ -290,9 +490,28 @@
       ignoreBtn.className = "btn btn-sm";
       ignoreBtn.type = "button";
       ignoreBtn.textContent = "忽略";
-      ignoreBtn.onclick = () => {
-        state.ignoredSuspects.add(`${s.kind}:${s.value}`);
-        renderAudit();
+      ignoreBtn.onclick = async () => {
+        if (!state.currentProject) return;
+        try {
+          const auditData = await api(
+            `/api/projects/${encodeURIComponent(state.currentProject.id)}/audit/ignore`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                kind: s.kind,
+                value: s.value,
+                reason: s.reason,
+                line_no: s.line_no,
+                line_preview: s.line_preview,
+              }),
+            }
+          );
+          applyAuditData(auditData);
+          renderAudit();
+          showToast("已忽略并保存至审计日志（可在审计日志中撤销）");
+        } catch (err) {
+          showToast(err.message, true);
+        }
       };
 
       actions.append(
@@ -303,6 +522,117 @@
       );
       div.appendChild(actions);
       list.appendChild(div);
+    });
+  }
+
+  function switchTab(tab) {
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tab);
+    });
+    document.querySelectorAll(".tab-content").forEach((c) => c.classList.remove("active"));
+    if (tab === "audit") $("tabAudit").classList.add("active");
+    if (tab === "auditLog") $("tabAuditLog").classList.add("active");
+    if (tab === "mapping") $("tabMapping").classList.add("active");
+    if (tab === "dictionary") $("tabDictionary").classList.add("active");
+  }
+
+  function applyAuditData(data) {
+    state.auditData = {
+      ignored: (data && data.ignored) || [],
+      logs: (data && data.logs) || [],
+    };
+    state.ignoredSuspects = new Set(
+      state.auditData.ignored.map((item) => `${item.kind}:${item.value}`)
+    );
+    $("auditLogBadge").textContent = String(state.auditData.logs.length);
+    renderAuditLog();
+  }
+
+  async function loadAuditData() {
+    if (!state.currentProject) return;
+    const data = await api(`/api/projects/${encodeURIComponent(state.currentProject.id)}/audit`);
+    applyAuditData(data);
+    renderAudit();
+  }
+
+  function renderAuditLog() {
+    const ignoredUl = $("ignoredAuditList");
+    ignoredUl.innerHTML = "";
+    const ignored = state.auditData.ignored || [];
+    if (!ignored.length) {
+      ignoredUl.innerHTML = '<li class="empty-hint">暂无已忽略项</li>';
+    } else {
+      ignored.forEach((item) => {
+        const li = document.createElement("li");
+        const span = document.createElement("span");
+        const linePrefix = item.line_no ? `L${item.line_no} · ` : "";
+        span.innerHTML = `${escapeHtml(linePrefix + item.value)}<span class="item-cat">[${escapeHtml(item.kind)}]</span>`;
+        const restoreBtn = document.createElement("button");
+        restoreBtn.className = "btn btn-sm";
+        restoreBtn.type = "button";
+        restoreBtn.textContent = "撤销忽略";
+        restoreBtn.onclick = async () => {
+          if (!state.currentProject) return;
+          const data = await api(
+            `/api/projects/${encodeURIComponent(state.currentProject.id)}/audit/unignore`,
+            {
+              method: "POST",
+              body: JSON.stringify({ kind: item.kind, value: item.value }),
+            }
+          );
+          applyAuditData(data);
+          renderAudit();
+          showToast(`已恢复审计提醒 "${item.value}"`);
+        };
+        li.append(span, restoreBtn);
+        ignoredUl.appendChild(li);
+      });
+    }
+
+    const histEl = $("auditHistoryList");
+    histEl.innerHTML = "";
+    const logs = state.auditData.logs || [];
+    if (!logs.length) {
+      histEl.innerHTML = '<div class="empty-hint">暂无已保存的审计日志</div>';
+      return;
+    }
+    const eventLabels = {
+      mask: "脱敏扫描",
+      manual_save: "手动保存",
+      ignore: "忽略告警",
+      unignore: "撤销忽略",
+      dict_add: "加入词典",
+    };
+    logs.forEach((log) => {
+      const div = document.createElement("div");
+      div.className = "audit-log-entry";
+      const label = eventLabels[log.event] || log.event;
+      const suspects = log.suspects || [];
+      let bodyHtml = "";
+      if (suspects.length) {
+        bodyHtml = suspects
+          .map(
+            (s) =>
+              `<div class="audit-log-line">L${s.line_no} · ${escapeHtml(s.value)} — ${escapeHtml(s.reason)}</div>`
+          )
+          .join("");
+      } else if (log.detail) {
+        const d = log.detail;
+        const text = d.value
+          ? `${d.value}${d.category ? ` [${d.category}]` : ""}${d.kind ? ` (${d.kind})` : ""}`
+          : d.note || JSON.stringify(d);
+        bodyHtml = `<div class="audit-log-line">${escapeHtml(text)}</div>`;
+      } else {
+        bodyHtml = '<div class="audit-log-line">无告警项</div>';
+      }
+      div.innerHTML = `
+        <div class="audit-log-head">
+          <span class="audit-log-event">${escapeHtml(label)}${suspects.length ? ` (${suspects.length} 条)` : ""}</span>
+          <span class="audit-log-time">${escapeHtml(log.timestamp || "")}</span>
+        </div>
+        <div class="audit-log-suspects">${bodyHtml}</div>
+      `;
+      histEl.appendChild(div);
     });
   }
 
@@ -325,16 +655,23 @@
             ip_mode: $("ipModeSelect").value,
             mask_description: $("maskDescCheck").checked,
             one_way_secrets: $("oneWaySecretsCheck").checked,
+            omit_cert_chain: $("omitCertChainCheck").checked,
           }),
         });
+        state.lastInputText = text;
         state.lastOutputText = data.masked_text || "";
         state.lastSpans = data.spans || [];
         state.lastSuspects = data.suspects || [];
-        const sum = data.summary || {};
+        state.lastSummary = data.summary || {};
+        state.jumpCursor = { key: "", index: -1 };
+        const sum = state.lastSummary;
         $("summaryStats").textContent = `已替换 ${sum.total_replacements || 0} 处 · 风险告警 ${sum.suspect_count || 0} 条`;
         renderOutput();
+        if (state.viewMode === "compare") {
+          renderCompareView();
+        }
         renderAudit();
-        await loadMapping();
+        await Promise.all([loadMapping(), loadAuditData()]);
         showToast("脱敏完成");
       } else {
         const data = await api("/api/restore", {
@@ -344,11 +681,16 @@
             text,
           }),
         });
+        state.lastInputText = text;
         state.lastOutputText = data.restored_text || "";
         state.lastSpans = [];
         state.lastSuspects = [];
+        state.jumpCursor = { key: "", index: -1 };
         $("summaryStats").textContent = `已还原 ${data.restored_count || 0} 处`;
         renderOutput();
+        if (state.viewMode === "compare") {
+          setViewMode("edit");
+        }
         renderAudit();
         showToast(`还原完成，共恢复 ${data.restored_count || 0} 处`);
       }
@@ -409,6 +751,7 @@
         if (ciscoBox) ciscoBox.checked = true;
       }
       setMode("mask");
+      setViewMode("edit");
       showToast(`已加载 ${vendor.toUpperCase()} 示例配置`);
     } catch (err) {
       showToast(`加载示例失败: ${err.message}`, true);
@@ -422,9 +765,16 @@
     $("runActionBtn").textContent = mode === "mask" ? "执行脱敏" : "执行还原";
     $("vendorGroup").classList.toggle("hidden", mode === "restore");
     $("maskOptionsGroup").classList.toggle("hidden", mode === "restore");
+    if (mode === "restore" && state.viewMode === "compare") {
+      setViewMode("edit");
+    }
   }
 
   function bindEvents() {
+    $("viewEditBtn").addEventListener("click", () => setViewMode("edit"));
+    $("viewCompareBtn").addEventListener("click", () => setViewMode("compare"));
+    $("compareBackEditBtn").addEventListener("click", () => setViewMode("edit"));
+    $("compareCopyOutputBtn").addEventListener("click", copyOutput);
     $("projectSelect").addEventListener("change", (e) => loadProjectDetail(e.target.value));
     $("modeMaskBtn").addEventListener("click", () => setMode("mask"));
     $("modeRestoreBtn").addEventListener("click", () => setMode("restore"));
@@ -433,12 +783,16 @@
     $("copyOutputBtn").addEventListener("click", copyOutput);
     $("clearInputBtn").addEventListener("click", () => {
       $("inputText").value = "";
+      state.lastInputText = "";
       state.lastOutputText = "";
       state.lastSpans = [];
       state.lastSuspects = [];
+      state.jumpCursor = { key: "", index: -1 };
       $("summaryStats").textContent = "";
       renderOutput();
+      renderCompareView();
       renderAudit();
+      renderMappingTable();
     });
 
     $("sampleHuaweiBtn").addEventListener("click", () => loadSample("huawei"));
@@ -457,17 +811,60 @@
     $("ipModeSelect").addEventListener("change", saveCurrentProjectSettings);
     $("maskDescCheck").addEventListener("change", saveCurrentProjectSettings);
     $("oneWaySecretsCheck").addEventListener("change", saveCurrentProjectSettings);
+    $("omitCertChainCheck").addEventListener("change", saveCurrentProjectSettings);
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-        document.querySelectorAll(".tab-content").forEach((c) => c.classList.remove("active"));
-        btn.classList.add("active");
-        const tab = btn.dataset.tab;
-        if (tab === "audit") $("tabAudit").classList.add("active");
-        if (tab === "mapping") $("tabMapping").classList.add("active");
-        if (tab === "dictionary") $("tabDictionary").classList.add("active");
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
+    $("jumpToAuditLogBtn").addEventListener("click", () => switchTab("auditLog"));
+    $("backToAuditBtn").addEventListener("click", () => switchTab("audit"));
+    $("saveAuditLogBtn").addEventListener("click", async () => {
+      if (!state.currentProject) return;
+      try {
+        const data = await api(
+          `/api/projects/${encodeURIComponent(state.currentProject.id)}/audit/log`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              suspects: state.lastSuspects,
+              summary: state.lastSummary,
+              note: "手动保存审计快照",
+            }),
+          }
+        );
+        applyAuditData(data);
+        switchTab("auditLog");
+        showToast("已保存当前审计日志并跳转");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    $("refreshAuditLogBtn").addEventListener("click", loadAuditData);
+    $("clearAuditLogBtn").addEventListener("click", async () => {
+      if (!state.currentProject) return;
+      if (!confirm("确定清空当前项目的审计日志记录吗？（已忽略项列表会保留）")) return;
+      const data = await api(
+        `/api/projects/${encodeURIComponent(state.currentProject.id)}/audit`,
+        { method: "DELETE" }
+      );
+      applyAuditData(data);
+      showToast("历史审计日志已清空");
+    });
+    $("exportAuditLogBtn").addEventListener("click", () => {
+      if (!state.currentProject) return;
+      const blob = new Blob([JSON.stringify(state.auditData, null, 2)], {
+        type: "application/json;charset=utf-8",
       });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${state.currentProject.id}.audit.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast("审计日志已导出");
     });
 
     $("mappingSearch").addEventListener("input", renderMappingTable);
@@ -495,6 +892,7 @@
       state.currentProject = res.project;
       $("dictValueInput").value = "";
       renderDictionary();
+      await loadAuditData();
       showToast(`已添加词典词 "${value}"`);
     });
 
